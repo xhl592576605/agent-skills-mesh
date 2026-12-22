@@ -4,7 +4,7 @@ import type { McpCandidate, McpDefinition, McpSyncResult } from "../models/mcp.j
 import { asObject, canonicalMcpPath, readMcpFile, type McpEntry } from "../storage/mcp-config-store.js";
 import type { McpStateStore } from "../storage/mcp-state-store.js";
 import { scanMcpSources } from "../scanners/mcp-scanner.js";
-import { isCommonMcpAgent, mcpTarget, normalizeMcp, projectMcp, validMcpName } from "./mcp-adapter.js";
+import { isCommonMcpAgent, MCP_SERVERS_AGENT, mcpDistributionAgents, mcpTarget, normalizeMcp, projectMcp, validMcpName } from "./mcp-adapter.js";
 import { resolveConfiguredPath } from "../../utils/path.js";
 
 export function mcpSsotPath(config: AppConfig): string {
@@ -130,7 +130,7 @@ interface SyncOptions {
 }
 
 export async function syncMcp(config: AppConfig, store: McpStateStore, options: SyncOptions = {}): Promise<McpSyncResult[]> {
-  if (options.agent && !Object.hasOwn(config.agents, options.agent)) throw new Error(`Unknown agent: ${options.agent}`);
+  if (options.agent && options.agent !== MCP_SERVERS_AGENT && !Object.hasOwn(config.agents, options.agent)) throw new Error(`Unknown agent: ${options.agent}`);
   if (options.takeover && (!options.agent || !validMcpName(options.takeover))) throw new Error("--takeover requires --agent and a valid MCP name");
   const operation = async () => {
     const shared = await readMcpFile(mcpSsotPath(config), "shared");
@@ -149,7 +149,9 @@ export async function syncMcp(config: AppConfig, store: McpStateStore, options: 
         results.push({ agentId: "shared", name, status: "unsupported", detail: (error as Error).message });
       }
     }
-    const registered = Object.entries(config.agents);
+    const distributionAgents = mcpDistributionAgents(config, state);
+    if (options.agent === MCP_SERVERS_AGENT) distributionAgents[MCP_SERVERS_AGENT] = { ...distributionAgents[MCP_SERVERS_AGENT], enabled: true };
+    const registered = Object.entries(distributionAgents);
     const common = registered.find(([id, agent]) => isCommonMcpAgent(id, agent));
     const commonId = common?.[0] ?? "@agents";
     const nativeSelected = registered.some(([id, agent]) => agent.enabled && (!options.agent || options.agent === id || options.agent === commonId) && mcpTarget(id, agent)?.strategy === "native");
@@ -256,8 +258,8 @@ export async function syncMcp(config: AppConfig, store: McpStateStore, options: 
           try {
             const projected = projectMcp(name, server, target.client);
             // Pi 将 '-' 和 '_' 归一成相同的 tool namespace。
-            if (target.client === "pi") {
-              const alias = (value: string) => value.replace(/-/g, "_");
+            if (target.client === "pi" || target.client === "servers-dir") {
+              const alias = (value: string) => target.client === "pi" ? value.replace(/-/g, "_") : value.toLowerCase();
               const duplicate = [...Object.keys(shared.entries), ...Object.keys(document.entries)].find((otherName) => otherName !== name && alias(otherName) === alias(name));
               if (duplicate) { report(name, "conflict", `Name collides with ${duplicate}`); continue; }
             }

@@ -110,6 +110,8 @@ The MCP collection defaults to `~/.agent-skills-mesh/mcp.json`. Override `mcp` i
 
 `asm mcp agent` lists agent paths and distribution strategies. The common Agents target uses `sync` to distribute the MCP collection to `~/.agents/mcp.json`. Other built-in agents use `sync` by default. After confirming an agent reads that common configuration natively, run `asm mcp agent pi --strategy native` and `asm mcp sync`. Sync distributes the common configuration first, then detaches previously managed private entries. Use `--path` to override the private configuration path. Run `sync` after shared configuration changes to apply them to agents using the sync strategy.
 
+PI-Desktop and MiniCode use the individual-file target `agents-servers`. Each MCP is distributed to `~/.agents/servers/<id>.json` with `id`, `label`, `transport`, and connection fields. Run `asm mcp sync --agent agents-servers` to sync it separately, or `asm mcp agent agents-servers --path <directory>` to change the destination. A `servers/` directory containing individual server JSON files can also be used as a source. Activation preferences remain managed by each client.
+
 External entries and manual changes are preserved. To explicitly take over an entry, run `asm mcp sync --agent pi --takeover playwright`. TOML and JSON5 files may be reformatted when written. Environment variable references are recommended for credentials.
 
 #### TUI

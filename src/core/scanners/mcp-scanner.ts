@@ -25,7 +25,16 @@ async function sourceFiles(source: SourceConfig): Promise<string[]> {
       if (entry.isDirectory()) files.push(path.join(plugins, entry.name, "mcp.json"), path.join(plugins, entry.name, ".mcp.json"));
     }
   }
-  const existing = await Promise.all(files.map(async (file) => await pathExists(file) ? file : undefined));
+  // PI-Desktop / MiniCode 的独立 server JSON，只扫描约定目录的直接子文件。
+  const serverDirs = [path.join(root, "servers"), path.join(root, ".agents", "servers")];
+  if (path.basename(root) === "servers") serverDirs.push(root);
+  for (const directory of serverDirs) {
+    if (!(await pathExists(directory)) || !(await fs.stat(directory)).isDirectory()) continue;
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      if (entry.isFile() && path.extname(entry.name).toLowerCase() === ".json") files.push(path.join(directory, entry.name));
+    }
+  }
+  const existing = await Promise.all([...new Set(files)].map(async (file) => await pathExists(file) ? file : undefined));
   return existing.filter((file): file is string => file !== undefined);
 }
 

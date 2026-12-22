@@ -1,6 +1,8 @@
-import type { AgentConfig } from "../models/config.js";
+import path from "node:path";
+import type { AgentConfig, AppConfig } from "../models/config.js";
+import type { McpState } from "../models/mcp.js";
 import type { McpDefinition } from "../models/mcp.js";
-import { asObject, type McpClient, type McpEntry } from "../storage/mcp-config-store.js";
+import { asObject, validServerId, type McpClient, type McpEntry } from "../storage/mcp-config-store.js";
 import { resolveConfiguredPath } from "../../utils/path.js";
 
 const CLIENT_PATHS: Record<string, [McpClient, string]> = {
@@ -14,10 +16,28 @@ const CLIENT_PATHS: Record<string, [McpClient, string]> = {
 };
 
 export function isCommonMcpAgent(id: string, agent: AgentConfig): boolean {
-  return !Object.hasOwn(CLIENT_PATHS, id) && resolveConfiguredPath(agent.skills_dir) === resolveConfiguredPath("~/.agents/skills");
+  return id !== MCP_SERVERS_AGENT && !Object.hasOwn(CLIENT_PATHS, id) && resolveConfiguredPath(agent.skills_dir) === resolveConfiguredPath("~/.agents/skills");
+}
+
+export const MCP_SERVERS_AGENT = "agents-servers";
+
+/** MCP 独立分发目标不占用 Skills 矩阵的 Agent 列。 */
+export function mcpDistributionAgents(config: AppConfig, state?: McpState): Record<string, AgentConfig> {
+  const common = Object.entries(config.agents).find(([id, agent]) => isCommonMcpAgent(id, agent));
+  const commonPath = common ? mcpTarget(common[0], common[1])?.path : undefined;
+  return {
+    ...config.agents,
+    [MCP_SERVERS_AGENT]: config.agents[MCP_SERVERS_AGENT] ?? {
+      name: "PI-Desktop / MiniCode",
+      skills_dir: "",
+      enabled: Boolean(config.paths.mcp_servers_dir || common?.[1].enabled || state?.agents[MCP_SERVERS_AGENT]),
+      mcp_path: config.paths.mcp_servers_dir ?? (commonPath ? path.join(path.dirname(commonPath), "servers") : "~/.agents/servers")
+    }
+  };
 }
 
 export function mcpTarget(id: string, agent: AgentConfig): { path: string; client: McpClient; strategy: "native" | "sync" } | undefined {
+  if (id === MCP_SERVERS_AGENT) return { path: resolveConfiguredPath(agent.mcp_path ?? "~/.agents/servers"), client: "servers-dir", strategy: "sync" };
   const builtin = Object.hasOwn(CLIENT_PATHS, id) ? CLIENT_PATHS[id] : undefined;
   const common = isCommonMcpAgent(id, agent);
   const configured = agent.mcp_path ?? (common ? "~/.agents/mcp.json" : builtin?.[1]);
@@ -48,15 +68,18 @@ function stringMap(value: unknown, field: string): Record<string, string> | unde
 
 /** 将来源里的主流客户端字段归一化为 Agent Plugins 的 transport + 公共连接字段。 */
 export function normalizeMcp(value: unknown, client: McpClient = "shared"): McpDefinition {
-  const entry = asObject(value);
-  if (!entry) throw new Error("Invalid MCP server definition");
+  const object = asObject(value);
+  if (!object) throw new Error("Invalid MCP server definition");
+  // PI-Desktop 序列化的可选字段可能为 null，等价于未配置。
+  const entry = client === "servers-dir" ? Object.fromEntries(Object.entries(object).filter(([, item]) => item !== null)) : object;
   const supported = new Set(["type", "transport", "command", "args", "env", "environment", "cwd", "url", "httpUrl", "headers", "http_headers", "env_http_headers", "bearer_token_env_var", "env_vars", "enabled", "description", "timeout", "tool_timeout_sec", "requestTimeoutMs"]);
+  if (client === "servers-dir") for (const key of ["id", "label", "timeoutSeconds", "timeout_s"]) supported.add(key);
   const extra = Object.keys(entry).filter((key) => !supported.has(key));
   if (extra.length) throw new Error(`Unsupported MCP fields: ${extra.join(", ")}`);
   const enabled = entry.enabled;
   if (enabled !== undefined && typeof enabled !== "boolean") throw new Error("Invalid MCP enabled");
   const description = string(entry.description, "description");
-  const rawTimeout = entry.tool_timeout_sec ?? entry.requestTimeoutMs ?? entry.timeout;
+  const rawTimeout = entry.tool_timeout_sec ?? entry.requestTimeoutMs ?? entry.timeoutSeconds ?? entry.timeout_s ?? entry.timeout;
   if (rawTimeout !== undefined && (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout <= 0)) throw new Error("Invalid MCP timeout");
   const milliseconds = entry.requestTimeoutMs !== undefined || (entry.tool_timeout_sec === undefined && ["gemini", "opencode"].includes(client));
   const timeout = typeof rawTimeout === "number" ? (milliseconds ? rawTimeout / 1000 : rawTimeout) : undefined;
@@ -98,6 +121,17 @@ function mapVariables(values: Record<string, string> | undefined, client: McpCli
 /** 将共享定义投影到 Agent 配置。无法表达的传输或凭据引用作为 unsupported 报告。 */
 export function projectMcp(name: string, server: McpDefinition, client: McpClient): McpEntry {
   if (client === "shared") return { ...server };
+  if (client === "servers-dir") {
+    if (!validServerId(name)) throw new Error("PI-Desktop MCP id must start with a letter and use up to 64 letters, digits, _ or -");
+    if (server.timeout !== undefined && (!Number.isInteger(server.timeout) || server.timeout < 1 || server.timeout > 600)) throw new Error("PI-Desktop timeoutSeconds must be an integer from 1 to 600");
+    const base = { id: name, label: name, ...(server.description ? { description: server.description } : {}), ...(server.timeout !== undefined ? { timeoutSeconds: server.timeout, timeout_s: server.timeout } : {}) };
+    if (server.type === "stdio") {
+      if (server.cwd || server.command.includes("..")) throw new Error("PI-Desktop cannot express this MCP cwd or command");
+      return { ...base, transport: "stdio", command: server.command, ...(server.args ? { args: server.args } : {}), ...(server.env ? { env: server.env } : {}) };
+    }
+    if (server.type === "sse") throw new Error("PI-Desktop supports Streamable HTTP but not legacy SSE");
+    return { ...base, transport: "http", url: server.url, ...(server.headers ? { headers: server.headers } : {}) };
+  }
   let timeoutFields: McpEntry = {};
   if (server.timeout !== undefined) {
     if (client === "claude") throw new Error("Claude Code does not support portable per-server MCP timeout");

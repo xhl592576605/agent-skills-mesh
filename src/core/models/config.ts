@@ -34,6 +34,7 @@ export interface AppConfig {
     cache: string;
     skills: string;
     mcp?: string;
+    mcp_servers_dir?: string;
   };
   sources: SourceConfig[];
   agents: Record<string, AgentConfig>;

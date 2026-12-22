@@ -97,6 +97,23 @@ describe("MCP sources and shared configuration", () => {
     expect((await privateEntries("gemini")).tools).toMatchObject({ timeout: 300000 });
   });
 
+  test("discovers one-server JSON definitions under agents/servers", async () => {
+    const configStore = new ConfigStore(home);
+    const stateStore = new StateStore(home);
+    const directory = path.join(home, "team", ".agents", "servers");
+    await fs.mkdir(directory, { recursive: true });
+    const file = path.join(directory, "context7.json");
+    await fs.writeFile(file, JSON.stringify({ id: "context7", label: "Context7", transport: "http", url: remote.url, description: null, command: null, timeoutSeconds: 120 }));
+    config.sources = [];
+    await configStore.write(config);
+    await addSource(configStore, stateStore, path.join(home, "team"), { id: "team" });
+    config = await configStore.read();
+    await addMcp(config, store, "context7");
+    expect((await readMcpFile(shared)).entries.context7).toMatchObject({ type: "streamable-http", url: remote.url, timeout: 120 });
+    const explicit = await addSource(configStore, stateStore, file, { id: "single" });
+    expect(explicit.source.type).toBe("mcp-file");
+  });
+
   test("scans skills + MCP in the same directory and requires disambiguation", async () => {
     const repo = path.join(home, "repo");
     await fs.mkdir(repo);
@@ -165,6 +182,48 @@ describe("MCP sync", () => {
     expect(await privateEntries("agents")).toHaveProperty("tools");
     await syncMcp(config, store, { agent: "agents" });
     expect(await privateEntries("agents")).toEqual({});
+  });
+
+  test("distributes PI-Desktop and MiniCode individual files, keeping other configs intact", async () => {
+    const directory = path.join(home, "servers");
+    config.paths.mcp_servers_dir = directory;
+    await fs.mkdir(directory);
+    const unrelated = { id: "personal", label: "Personal", transport: "stdio", command: "personal" };
+    const aggregate = JSON.stringify({ mcpServers: { legacy: stdio } });
+    await fs.writeFile(path.join(directory, "personal.json"), JSON.stringify(unrelated));
+    await fs.writeFile(path.join(directory, "mcp.json"), aggregate);
+    await writeShared({ local: stdio, remote: { ...remote, timeout: 120 }, disabled: { ...stdio, enabled: false } });
+    expect((await syncMcp(config, store, { agent: "agents-servers", dryRun: true })).map((item) => [item.name, item.status])).toEqual([["local", "add"], ["remote", "add"]]);
+    await expect(fs.stat(path.join(directory, "local.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await syncMcp(config, store, { agent: "agents-servers" });
+    const doc = await readMcpFile(directory, "servers-dir");
+    expect(doc.entries.local).toEqual({ id: "local", label: "local", transport: "stdio", ...stdio });
+    expect(doc.entries.remote).toMatchObject({ id: "remote", label: "remote", transport: "http", url: remote.url, timeoutSeconds: 120 });
+    expect(doc.entries.personal).toEqual(unrelated);
+    expect(await fs.readFile(path.join(directory, "mcp.json"), "utf8")).toBe(aggregate);
+    await expect(fs.stat(config.agents.pi.mcp_path!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await syncMcp(config, store, { agent: "agents-servers" })).map((item) => item.status)).toEqual(["synced", "synced"]);
+    await writeShared({ local: { ...stdio, args: ["next"] }, remote });
+    await syncMcp(config, store, { agent: "agents-servers" });
+    expect((await readMcpFile(directory, "servers-dir")).entries.local).toMatchObject({ args: ["next"] });
+    await removeMcp(config, store, "local");
+    await syncMcp(config, store, { agent: "agents-servers" });
+    await expect(fs.stat(path.join(directory, "local.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readMcpFile(directory, "servers-dir")).entries.personal).toEqual(unrelated);
+  });
+
+  test("reports conflicts and unsupported individual server definitions without overwriting files", async () => {
+    const directory = path.join(home, "servers");
+    config.paths.mcp_servers_dir = directory;
+    await fs.mkdir(directory);
+    const original = JSON.stringify({ id: "tools", label: "tools", transport: "stdio", command: "external" });
+    await fs.writeFile(path.join(directory, "tools.json"), original);
+    await writeShared({ tools: stdio, stream: { type: "sse", url: remote.url }, bad: { ...stdio, cwd: "/other" } });
+    const result = await syncMcp(config, store, { agent: "agents-servers" });
+    expect(result).toMatchObject([{ name: "tools", status: "conflict" }, { name: "stream", status: "unsupported" }, { name: "bad", status: "unsupported" }]);
+    expect(await fs.readFile(path.join(directory, "tools.json"), "utf8")).toBe(original);
+    await syncMcp(config, store, { agent: "agents-servers", takeover: "tools" });
+    expect((await readMcpFile(directory, "servers-dir")).entries.tools).toMatchObject({ command: "npx" });
   });
 
   test("recognizes equivalent existing Pi configuration while preserving external ownership", async () => {

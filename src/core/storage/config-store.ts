@@ -110,6 +110,7 @@ export function serializeConfig(config: AppConfig): string {
     `cache = ${quote(config.paths.cache)}`,
     `skills = ${quote(config.paths.skills ?? "~/.agent-skills-mesh/skills")}`,
     ...(config.paths.mcp ? [`mcp = ${quote(config.paths.mcp)}`] : []),
+    ...(config.paths.mcp_servers_dir ? [`mcp_servers_dir = ${quote(config.paths.mcp_servers_dir)}`] : []),
     ""
   ];
   for (const source of config.sources) {

@@ -20,7 +20,7 @@ import path from "node:path";
 import { getAsmHome } from "../utils/path.js";
 import { McpStateStore } from "../core/storage/mcp-state-store.js";
 import { addMcp, listMcp, removeMcp, mcpSsotPath, syncMcp } from "../core/services/mcp-service.js";
-import { mcpTarget } from "../core/services/mcp-adapter.js";
+import { MCP_SERVERS_AGENT, mcpDistributionAgents, mcpTarget } from "../core/services/mcp-adapter.js";
 import type { McpSyncResult } from "../core/models/mcp.js";
 
 /**
@@ -312,15 +312,24 @@ mcp.command("agent [id]").description(t("mcp.agent", preLang))
   .action(async (id: string | undefined, options: { strategy?: string; path?: string }) => {
     const lang = (currentLang = await resolveCliLang());
     const { configStore, config } = await loadStores();
-    if (id && !Object.hasOwn(config.agents, id)) throw new Error(`Unknown agent: ${id}`);
+    if (id && id !== MCP_SERVERS_AGENT && !Object.hasOwn(config.agents, id)) throw new Error(`Unknown agent: ${id}`);
     if (options.strategy || options.path) {
       if (!id) throw new Error("Specify an agent id");
-      if (options.strategy === "native" || options.strategy === "sync") config.agents[id].mcp_strategy = options.strategy;
-      else if (options.strategy) throw new Error("MCP strategy must be native or sync");
-      if (options.path) config.agents[id].mcp_path = options.path;
+      if (options.strategy && options.strategy !== "native" && options.strategy !== "sync") throw new Error("MCP strategy must be native or sync");
+      if (id === MCP_SERVERS_AGENT) {
+        if (options.strategy === "native") throw new Error("Individual MCP files use the sync strategy");
+        if (options.path) {
+          if (Object.hasOwn(config.agents, id)) config.agents[id].mcp_path = options.path;
+          else config.paths.mcp_servers_dir = options.path;
+        }
+      } else {
+        if (options.strategy === "native" || options.strategy === "sync") config.agents[id].mcp_strategy = options.strategy;
+        if (options.path) config.agents[id].mcp_path = options.path;
+      }
       await configStore.write(config);
     }
-    const rows = Object.entries(config.agents).filter(([agentId]) => !id || agentId === id).map(([agentId, agent]) => {
+    const state = await new McpStateStore(configStore.home).read();
+    const rows = Object.entries(mcpDistributionAgents(config, state)).filter(([agentId]) => !id || agentId === id).map(([agentId, agent]) => {
       const target = mcpTarget(agentId, agent);
       return [agentId, target?.strategy ?? "—", target?.path ?? "—"];
     });
@@ -328,7 +337,7 @@ mcp.command("agent [id]").description(t("mcp.agent", preLang))
   });
 
 function printMcpResults(results: McpSyncResult[], lang: Locale): void {
-  for (const line of renderTable(["Agent", "MCP", t("table.status", lang), t("table.detail", lang)], results.map((row) => [row.agentId, row.name, t(`mcp.status.${row.status}`, lang), row.detail ?? ""]), [14, 22, 16, 56])) console.log(line);
+  for (const line of renderTable(["Agent", "MCP", t("table.status", lang), t("table.detail", lang)], results.map((row) => [row.agentId, row.name, t(`mcp.status.${row.status}`, lang), row.detail ?? ""]), [18, 22, 16, 56])) console.log(line);
   if (results.some((row) => row.status === "conflict" || row.status === "unsupported")) process.exitCode = 1;
 }
 

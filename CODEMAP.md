@@ -44,7 +44,7 @@
 - `config-store.ts` — `~/.agent-skills-mesh/config.toml`
 - `index-store.ts` — `~/.agent-skills-mesh/index.json`（技能索引）
 - `state-store.ts` — `~/.agent-skills-mesh/state.json`（运行状态）
-- `mcp-config-store.ts` — MCP SSOT（`~/.agent-skills-mesh/mcp.json`）及 Agent 分发配置文件的解析和原子合并
+- `mcp-config-store.ts` — MCP SSOT（`~/.agent-skills-mesh/mcp.json`）、Agent 聚合配置及 `servers/<id>.json` 独立文件的解析和安全写入
 - `mcp-state-store.ts` — MCP 来源绑定和 Agent 条目所有权摘要（`mcp-state.json`）
 
 ### tui/ — OpenTUI/solid 终端 UI

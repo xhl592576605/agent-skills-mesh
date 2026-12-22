@@ -12,7 +12,7 @@ Agent Skills Mesh（命令名 `asm`）是一个**三层技能管理器**：用�
 - **skill（SSOT）**：技能存在哪 —— `~/.agent-skills-mesh/skills/<name>`，只存一份
 - **agent（分发）**：分发给谁 —— symlink 到各 agent 的 skills 目录
 
-MCP 复用 source 来源管理（Git、本地目录、独立 MCP 配置文件）。MCP SSOT 存放于 `~/.agent-skills-mesh/mcp.json`（可配置 `paths.mcp`）。通用 Agents 通过 `sync` 分发到 `~/.agents/mcp.json`；其它 Agent 按各自配置格式分发，支持通用配置的 Agent 可选 `native` 策略。`~/.agent-skills-mesh/mcp-state.json` 仅记录来源绑定和分发条目摘要，用于安全更新、移除及冲突检测。
+MCP 复用 source 来源管理（Git、本地目录、独立 MCP 配置文件）。MCP SSOT 存放于 `~/.agent-skills-mesh/mcp.json`（可配置 `paths.mcp`）。通用 Agents 通过 `sync` 分发到 `~/.agents/mcp.json`；PI-Desktop / MiniCode 通过 `agents-servers` MCP 专属目标分发到 `~/.agents/servers/<id>.json`，每个 MCP 独立文件。其它 Agent 按各自配置格式分发，支持通用配置的 Agent 可选 `native` 策略。`~/.agent-skills-mesh/mcp-state.json` 仅记录来源绑定和分发条目摘要，用于安全更新、移除及冲突检测。
 
 ## 技术栈
 

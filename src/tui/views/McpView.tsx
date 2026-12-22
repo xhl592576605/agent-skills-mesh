@@ -9,7 +9,7 @@ import { ConfigStore } from "../../core/storage/config-store.js"
 import { McpStateStore } from "../../core/storage/mcp-state-store.js"
 import { addMcp, listMcp, removeMcp, mcpSsotPath, syncMcp, type McpCatalogRow } from "../../core/services/mcp-service.js"
 import type { McpSyncResult } from "../../core/models/mcp.js"
-import { mcpTarget } from "../../core/services/mcp-adapter.js"
+import { MCP_SERVERS_AGENT, mcpDistributionAgents, mcpTarget } from "../../core/services/mcp-adapter.js"
 import { DataTable, type Column } from "../components/DataTable.js"
 import { Panel } from "../components/Panel.js"
 import { ConfirmDialog } from "../dialogs/ConfirmDialog.js"
@@ -120,8 +120,8 @@ export function McpView() {
       const state = await store.read()
       const allLabel = i18n.t("mcp.syncAllAgents")
       const choices: SelectOption<{ agent?: string; label: string }>[] = [{ label: allLabel, value: { label: allLabel } }]
-      for (const [id, agent] of Object.entries(config.agents)) {
-        if (!agent.enabled && !Object.hasOwn(state.agents, id)) continue
+      for (const [id, agent] of Object.entries(mcpDistributionAgents(config, state))) {
+        if (id !== MCP_SERVERS_AGENT && !agent.enabled && !Object.hasOwn(state.agents, id)) continue
         const target = mcpTarget(id, agent)
         const label = agent.name || id
         choices.push({

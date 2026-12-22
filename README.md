@@ -114,6 +114,8 @@ MCP 收录库默认位于 `~/.agent-skills-mesh/mcp.json`，可在 `config.toml`
 
 `asm mcp agent` 查看各 Agent 的路径和分发策略。通用 Agents 通过 `sync` 将收录库分发到 `~/.agents/mcp.json`。其它内置 Agent 默认使用 `sync`；确认某 Agent 支持原生读取通用配置后，可使用 `asm mcp agent pi --strategy native`，再执行 `asm mcp sync`。同步先分发通用配置，再清理之前由 ASM 维护的私有条目。也可使用 `--path` 指定私有配置路径。共享配置的增删改需要执行 `sync` 才会同步到使用 `sync` 策略的 Agent。
 
+PI-Desktop / MiniCode 使用独立文件分发目标 `agents-servers`，每个 MCP 写入 `~/.agents/servers/<id>.json`（`id`、`label`、`transport` 等字段）。可以通过 `asm mcp sync --agent agents-servers` 单独同步，通过 `asm mcp agent agents-servers --path <目录>` 更换目标目录。包含单服务 JSON 的 `servers/` 目录也可作为来源。原生应用的启停状态由各客户端管理。
+
 外部同名和手动修改的配置会被保留。确认接管后使用 `asm mcp sync --agent pi --takeover playwright`。TOML 和 JSON5 配置在写入时可能重新格式化。MCP 配置中建议使用环境变量引用保存凭据。
 
 #### TUI
