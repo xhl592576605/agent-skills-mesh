@@ -111,8 +111,9 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       - name: Publish
+        # 优先使用新的发布密钥；旧的 NPM_TOKEN 已失效，仅作回退。
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_SVGUHAVQ0IXZVUBSAZMRINOXCDKXXJ1SP9DA || secrets.NPM_TOKEN }}
         shell: bash
         run: |
           echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
