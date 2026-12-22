@@ -1,6 +1,6 @@
 {
   "name": "agent-skills-mesh",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "统一管理 AI Agent 的 Skills 与 MCP，支持单一可信源和跨 Agent 分发",
   "type": "module",
   "license": "MIT",
@@ -39,10 +39,10 @@
     "registry": "https://registry.npmjs.org/"
   },
   "optionalDependencies": {
-    "agent-skills-mesh-darwin-arm64": "0.4.0",
-    "agent-skills-mesh-darwin-x64": "0.4.0",
-    "agent-skills-mesh-linux-x64": "0.4.0",
-    "agent-skills-mesh-win32-x64": "0.4.0"
+    "agent-skills-mesh-darwin-arm64": "0.4.1",
+    "agent-skills-mesh-darwin-x64": "0.4.1",
+    "agent-skills-mesh-linux-x64": "0.4.1",
+    "agent-skills-mesh-win32-x64": "0.4.1"
   },
   "devDependencies": {
     "@opentui/core": "^0.4.3",
