@@ -17,16 +17,22 @@ missing or a tag is absent, the breadcrumb degrades to a generic
 "Refer to workflow.md for current step." line so users see (and fix)
 the broken state instead of the hook silently masking it.
 
-Shared across all hook-capable platforms (Claude, Cursor, Codex, Qoder,
-CodeBuddy, Droid, Gemini, Copilot, Kiro). Kiro wires this via the CLI
+Which platforms register this hook is decided by SHARED_HOOKS_BY_PLATFORM
+in templates/shared-hooks/index.ts — currently Claude, Codex, Gemini,
+Qoder, Copilot, CodeBuddy, Droid, Kiro, Trae and ZCode. That table is the
+source of truth; each listed platform's collect<Platform>Templates() pulls
+this file into its template map through collectSharedHooks(), and a single
+writer puts that map on disk at init time. Kiro wires this via the CLI
 custom agent's ``hooks.userPromptSubmit`` and the IDE ``.kiro.hook``
 ``promptSubmit`` event; its output branch emits a plain-text breadcrumb
-(Kiro adds hook stdout directly to the conversation context). Written to
-each platform's hooks directory via writeSharedHooks() at init time.
+(Kiro adds hook stdout directly to the conversation context).
 
-Silent exit 0 cases (no output):
+Silent exit 0 case (no output):
   - No .trellis/ directory found (not a Trellis project)
-  - task.json malformed or missing status
+
+When a session points at a task directory whose task.json is missing, malformed,
+or missing a usable status, the hook emits a task_error breadcrumb instead of
+misreporting the session as having no active task.
 """
 from __future__ import annotations
 
@@ -74,17 +80,338 @@ If you have not already loaded Trellis context this session, read the `trellis-s
 # CWD-robust Trellis root discovery (fixes hook-path-robustness for this hook)
 # ---------------------------------------------------------------------------
 
-def find_trellis_root(start: Path) -> Optional[Path]:
-    """Walk up from start to find directory containing .trellis/.
+# Root-config filename (the double-l is the user's explicit spelling).
+#!/usr/bin/env python3
+"""External store resolution from the project-root config file.
 
-    Handles CWD drift: subdirectory launches, monorepo packages, etc.
-    Returns None if no .trellis/ found (silent no-op).
+The root config (``.treills.conf.json`` — the filename is the user's explicit
+spelling, kept verbatim) is the single runtime source of truth for where a
+project's Trellis data lives:
+
+    {"storage": "~/.trellis-wiki", "project": "Trellis"}
+
+The in-project ``.trellis`` entry is a browse-only link. It may be missing,
+broken, or pointed elsewhere; nothing in this module reads it, and no caller
+may treat its existence as a precondition for running.
+
+Legacy projects without a root config keep working unchanged: every resolver
+here returns ``None``/falls back to the in-repo ``.trellis`` layout.
+"""
+
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+# Root config filename. The double-l in "treills" is intentional: the user
+# specified this exact spelling when designing the external storage feature.
+CONFIG_FILENAME = ".treills.conf.json"
+
+# Reverse-binding file inside an external project dir. Written by init /
+# migration; read here to refuse "same project name, different project"
+# accidental sharing.
+BINDING_FILENAME = "project.json"
+
+DIR_RUNTIME = ".runtime"
+
+
+class ExternalStoreError(Exception):
+    """A root config exists but cannot be used as-is.
+
+    The message is user-facing: it names the config file and the exact reason,
+    because a silent fallback to the legacy layout here would hide a broken
+    binding behind "works for a different reason than configured".
     """
-    cur = start.resolve()
-    while cur != cur.parent:
-        if (cur / ".trellis").is_dir():
-            return cur
-        cur = cur.parent
+
+
+@dataclass(frozen=True)
+class ExternalStore:
+    """Resolved external storage locations for one code checkout."""
+
+    code_root: Path
+    storage_root: Path
+    project: str
+
+    @property
+    def project_dir(self) -> Path:
+        return self.storage_root / self.project
+
+    @property
+    def scripts_dir(self) -> Path:
+        return self.project_dir / "scripts"
+
+    @property
+    def checkout_key(self) -> str:
+        """Stable local key shared with the Node bootstrap resolver."""
+        root = os.path.normcase(str(self.code_root.resolve()))
+        return hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
+
+    @property
+    def runtime_dir(self) -> Path:
+        return self.project_dir / DIR_RUNTIME / "checkouts" / self.checkout_key
+
+
+def validate_project_name(name: str) -> str:
+    """Validate a project directory name (single path segment)."""
+    if (
+        not name or name != name.strip() or name.endswith(".")
+        or name.lower() in (".", "..", ".git", ".runtime", ".trellis")
+        or re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", name, re.I)
+    ):
+        raise ExternalStoreError(
+            f"invalid 'project' value {name!r} in root config: "
+            "expected a single directory name"
+        )
+    if re.search(r'[\/\\:*?"<>|\x00-\x1f]', name):
+        raise ExternalStoreError(
+            f"invalid 'project' value {name!r} in root config: "
+            "path separators are not allowed"
+        )
+    return name
+
+
+def find_code_root(start_path: Path | None = None) -> Path | None:
+    """Walk up from ``start_path`` looking for the root config file."""
+    current = (start_path or Path.cwd()).resolve()
+    while True:
+        if (current / CONFIG_FILENAME).is_file():
+            return current
+        if current == current.parent:
+            return None
+        current = current.parent
+
+
+def _git_common_dir(code_root: Path) -> str | None:
+    """Git common dir of the code checkout, for same-repo binding checks.
+
+    Returns None when git is unavailable or the checkout is not a repo —
+    absence of git must not block config resolution (a plain directory with
+    a config still has a valid external store).
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(code_root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    if not value:
+        return None
+    try:
+        return str((code_root / value).resolve())
+    except OSError:
+        return None
+
+
+def _check_binding(store: ExternalStore, binding: dict) -> None:
+    """Refuse same-name-different-project accidental sharing (AC2).
+
+    A binding records the code root and git common dir this external project
+    dir was created for. A different checkout may still bind when it belongs
+    to the same git repository (linked worktrees share the common dir); a
+    checkout from a *different* repository with the same project name is
+    refused rather than silently reusing another project's data.
+    """
+    recorded_root = binding.get("codeRoot")
+    recorded_common = binding.get("gitCommonDir")
+    if (binding.get("name") != store.project or not isinstance(recorded_root, str)
+            or not Path(recorded_root).is_absolute()):
+        raise ExternalStoreError(f"invalid project binding: {store.project_dir / BINDING_FILENAME}")
+
+    if "gitCommonDir" in binding:
+        if not isinstance(recorded_common, str) or not Path(recorded_common).is_absolute():
+            raise ExternalStoreError(f"invalid git common dir in project binding: {store.project_dir}")
+        same_project = _git_common_dir(store.code_root) == str(Path(recorded_common).resolve())
+    else:
+        same_project = Path(recorded_root).resolve() == store.code_root.resolve()
+    if not same_project:
+        raise ExternalStoreError(
+            f"external project dir {store.project_dir} is bound to a different project "
+            f"({recorded_root}); refusing to reuse data across same-named projects"
+        )
+
+
+def load_store(code_root: Path) -> ExternalStore:
+    """Load and fully validate the external store for a configured code root.
+
+    Raises ExternalStoreError with a user-actionable message on any invalid
+    config. Callers must let it propagate: falling back to the legacy layout
+    would silently run against the wrong data location.
+    """
+    config_path = code_root / CONFIG_FILENAME
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ExternalStoreError(f"cannot read root config {config_path}: {e}") from e
+    except ValueError as e:
+        raise ExternalStoreError(f"root config {config_path} is not valid JSON: {e}") from e
+
+    if not isinstance(raw, dict):
+        raise ExternalStoreError(
+            f"root config {config_path} must be a JSON object with "
+            "'storage' and 'project' keys"
+        )
+
+    storage = raw.get("storage")
+    project = raw.get("project")
+    if not isinstance(storage, str) or not storage.strip():
+        raise ExternalStoreError(
+            f"root config {config_path}: 'storage' must be a non-empty string"
+        )
+    if not isinstance(project, str):
+        raise ExternalStoreError(
+            f"root config {config_path}: 'project' must be a string"
+        )
+
+    project = validate_project_name(project)
+
+    if storage.startswith("~") and storage != "~" and not re.match(r"^~[/\\]", storage):
+        raise ExternalStoreError(f"root config {config_path}: storage supports only ~ or ~/directory home expansion")
+    storage_root = Path.home() / storage[2:] if re.match(r"^~[/\\]", storage) else Path(os.path.expanduser(storage))
+    if not storage_root.is_absolute():
+        # Persisted configs are absolute by convention; a relative value is
+        # resolved against the code root so it cannot depend on the caller's
+        # cwd at read time.
+        storage_root = code_root / storage_root
+    try:
+        storage_root = storage_root.resolve()
+    except OSError as e:
+        raise ExternalStoreError(f"cannot resolve storage root {storage_root}: {e}") from e
+
+    if not storage_root.is_dir():
+        raise ExternalStoreError(
+            f"storage root {storage_root} does not exist; run "
+            f"`trellis init` or fix 'storage' in {config_path}"
+        )
+
+    store = ExternalStore(code_root=code_root.resolve(), storage_root=storage_root, project=project)
+
+    project_dir = store.project_dir
+    if not project_dir.is_dir():
+        raise ExternalStoreError(
+            f"external project dir {project_dir} does not exist; run "
+            f"`trellis init` or fix 'project' in {config_path}"
+        )
+
+    if project_dir.resolve().parent != storage_root:
+        raise ExternalStoreError(f"external project directory escapes storage root: {project_dir}")
+
+    binding_path = project_dir / BINDING_FILENAME
+    try:
+        binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ExternalStoreError(f"cannot read project binding {binding_path}: {e}") from e
+    if not isinstance(binding, dict):
+        raise ExternalStoreError(f"invalid project binding: {binding_path}")
+    _check_binding(store, binding)
+
+    return store
+
+
+def resolve_store(start_path: Path | None = None) -> ExternalStore | None:
+    """Resolve the external store for the current directory, or None.
+
+    None means "legacy layout": no root config anywhere above the start path.
+    A present-but-invalid config raises ExternalStoreError instead.
+    """
+    code_root = find_code_root(start_path)
+    if code_root is None:
+        return None
+    return load_store(code_root)
+
+
+def resolve_store_for_root(repo_root: Path) -> ExternalStore | None:
+    """Like resolve_store, for an already-resolved code root."""
+    if not (repo_root / CONFIG_FILENAME).is_file():
+        return None
+    return load_store(repo_root)
+
+
+def workflow_dir(repo_root: Path) -> Path:
+    """The workflow data directory for a code root.
+
+    External mode: the external project dir (the real data location — never
+    accessed through the in-project browse link). Legacy mode: ``<root>/.trellis``.
+    """
+    store = resolve_store_for_root(repo_root)
+    if store is not None:
+        return store.project_dir
+    return repo_root / ".trellis"
+
+
+def render_workflow_paths(content: str, project_dir: Path) -> str:
+    """Render executable/document refs with shell-safe real workflow paths."""
+    def replace(match: re.Match[str]) -> str:
+        target = str(project_dir / match.group(1))
+        return ('"' + target + '"') if os.name == "nt" else shlex.quote(target)
+    return re.sub(r"""(?<![\w/\\])(?:\./)?\.trellis/([^\s`"'<>]+)""", replace, content)
+
+
+def runtime_dir(repo_root: Path) -> Path:
+    """Checkout-scoped runtime; shared product data stays outside this directory."""
+    store = resolve_store_for_root(repo_root)
+    return store.runtime_dir if store is not None else repo_root / ".trellis" / DIR_RUNTIME
+
+
+def find_workflow_root(start_path: Path | None = None) -> Path | None:
+    """Find the code root: config first, then the legacy ``.trellis`` marker.
+
+    Config wins when both exist at different levels: the config is the
+    declared binding, a stray ``.trellis`` directory is not.
+    """
+    code_root = find_code_root(start_path)
+    if code_root is not None:
+        return code_root
+    current = (start_path or Path.cwd()).resolve()
+    while True:
+        if (current / ".trellis").is_dir():
+            return current
+        if current == current.parent:
+            return None
+        current = current.parent
+
+
+CONF_FILENAME = ".treills.conf.json"
+
+
+def _workflow_dir_from_config(root: Path) -> Optional[Path]:
+    """Validate the complete external binding before returning a trusted root."""
+    return load_store(root).project_dir if (root / CONF_FILENAME).is_file() else None
+
+
+
+def find_trellis_root(start: Path) -> Optional[Path]:
+    candidates = [start.resolve(), *start.resolve().parents]
+    for root in candidates:
+        if (root / CONF_FILENAME).is_file():
+            return root
+    return next((root for root in candidates if (root / ".trellis").is_dir()), None)
+
+
+
+def workflow_dir_for(root: Path) -> Optional[Path]:
+    """Workflow data dir: external project dir when configured, else `.trellis`.
+
+    The in-project `.trellis` link is never the execution target in external
+    mode; this returns the real data location so scripts and context are read
+    from where they actually live.
+    """
+    configured = _workflow_dir_from_config(root)
+    if configured is not None:
+        return configured
+    if (root / ".trellis").is_dir():
+        return root / ".trellis"
     return None
 
 
@@ -95,8 +422,16 @@ def find_trellis_root(start: Path) -> Optional[Path]:
 def _detect_platform(input_data: dict) -> str | None:
     if isinstance(input_data.get("cursor_version"), str):
         return "cursor"
+    # CLAUDE_PROJECT_DIR is a compatibility alias that several hosts set
+    # alongside their own variable — CodeBuddy, ZCode and Trae all do. It must
+    # therefore be checked LAST, or every one of them is detected as claude and
+    # the context key becomes `claude_<their-session-id>`. That key does not
+    # match the session file `task.py start` wrote under the host's real name,
+    # so every turn reports no_task while the pointer exists on disk.
+    # Observed on CodeBuddy IDE 4.10.4: session file `codebuddy_ae54840e….json`
+    # alongside marker `update-check-claude_ae54840e….marker`, same id.
     env_map = {
-        "CLAUDE_PROJECT_DIR": "claude",
+        "ZCODE_PROJECT_DIR": "zcode",
         "CURSOR_PROJECT_DIR": "cursor",
         "CODEBUDDY_PROJECT_DIR": "codebuddy",
         "FACTORY_PROJECT_DIR": "droid",
@@ -105,6 +440,8 @@ def _detect_platform(input_data: dict) -> str | None:
         "KIRO_PROJECT_DIR": "kiro",
         "COPILOT_PROJECT_DIR": "copilot",
         "TRAE_PROJECT_DIR": "trae",
+        # Last: the shared alias, only meaningful once no vendor key matched.
+        "CLAUDE_PROJECT_DIR": "claude",
     }
     for env_name, platform in env_map.items():
         if os.environ.get(env_name):
@@ -128,11 +465,16 @@ def _detect_platform(input_data: dict) -> str | None:
         return "kiro"
     if ".trae" in script_parts:
         return "trae"
+    if ".zcode" in script_parts:
+        return "zcode"
     return None
 
 
 def _resolve_active_task(root: Path, input_data: dict):
-    scripts_dir = root / ".trellis" / "scripts"
+    wf = workflow_dir_for(root)
+    if wf is None:
+        return None
+    scripts_dir = wf / "scripts"
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
     from common.active_task import resolve_active_task  # type: ignore[import-not-found]
@@ -140,30 +482,48 @@ def _resolve_active_task(root: Path, input_data: dict):
     return resolve_active_task(root, input_data, platform=_detect_platform(input_data))
 
 
-def get_active_task(root: Path, input_data: dict) -> Optional[tuple[str, str, str]]:
-    """Return (task_id, status, source) from the current active task."""
+def get_active_task(
+    root: Path, input_data: dict
+) -> tuple[str, str, str] | None:
+    """Return active task data, a task-record error, or no task pointer.
+
+    ``(task_id, "task_error", source)`` is distinct from ``None``: a session
+    pointer can exist even when its task record is missing or unreadable, and
+    that state needs a diagnostic breadcrumb rather than the normal ``no_task``
+    prompt.
+    """
     active = _resolve_active_task(root, input_data)
-    if not active.task_path:
+    if active is None or not active.task_path:
         return None
 
     task_dir = Path(active.task_path)
     if not task_dir.is_absolute():
-        task_dir = root / task_dir
+        # Relative refs are stored in the `.trellis/...` display form; the
+        # real location is the workflow dir (external project dir or legacy).
+        wf = workflow_dir_for(root)
+        if wf is None:
+            return None
+        rel = task_dir.as_posix()
+        if rel.startswith(".trellis/"):
+            rel = rel[len(".trellis/"):]
+        task_dir = wf / rel
     if active.stale:
         return task_dir.name, f"stale_{active.source_type}", active.source
 
     task_json = task_dir / "task.json"
     if not task_json.is_file():
-        return None
+        return task_dir.name, "task_error", active.source
     try:
         data = json.loads(task_json.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return None
+        return task_dir.name, "task_error", active.source
+    if not isinstance(data, dict):
+        return task_dir.name, "task_error", active.source
 
     task_id = data.get("id") or task_dir.name
     status = data.get("status", "")
     if not isinstance(status, str) or not status:
-        return None
+        return task_dir.name, "task_error", active.source
     return task_id, status, active.source
 
 
@@ -187,8 +547,9 @@ def load_breadcrumbs(root: Path) -> dict[str, str]:
     in build_breadcrumb so users see the broken state and fix
     workflow.md, rather than the hook silently masking the issue.
     """
-    workflow = root / ".trellis" / "workflow.md"
-    if not workflow.is_file():
+    wf = workflow_dir_for(root)
+    workflow = (wf / "workflow.md") if wf is not None else None
+    if workflow is None or not workflow.is_file():
         return {}
     try:
         content = workflow.read_text(encoding="utf-8")
@@ -210,7 +571,10 @@ def _read_trellis_config(root: Path) -> dict:
     The helper lives in .trellis/scripts/common; the hook lives outside the
     scripts tree, so we extend sys.path before importing.
     """
-    scripts_dir = root / ".trellis" / "scripts"
+    wf = workflow_dir_for(root)
+    if wf is None:
+        return {}
+    scripts_dir = wf / "scripts"
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
     try:
@@ -218,65 +582,41 @@ def _read_trellis_config(root: Path) -> dict:
     except Exception:
         return {}
     try:
-        return read_trellis_config(root)
+        return read_trellis_config(root, trellis_dir=wf)
     except Exception:
         return {}
 
 
-def _codex_mode_banner(config: dict) -> str:
-    """Emit a `<codex-mode>` banner for the additionalContext payload.
+DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD = "no-trellis"
 
-    Reads `codex.dispatch_mode` from .trellis/config.yaml; defaults to
-    `inline` when missing or invalid because Codex sub-agents run with
-    `fork_turns="none"` isolation and can't inherit the parent session's
-    task context. The banner makes the active mode explicit to Codex AI
-    per turn, complementing the workflow-state body which is per-status.
-    Mode tells AI which dispatch protocol to follow; workflow-state tells
-    AI what step it's at.
+
+def _resolve_skip_keyword(config: dict) -> str:
+    """Read `prompt_injection.skip_keyword` from parsed .trellis/config.yaml.
+
+    Mirrors `common.config.get_prompt_injection_config()`. Defaults to
+    "no-trellis"; "" disables the escape hatch entirely. A non-string value
+    falls back to the default.
     """
-    mode = "inline"
     if isinstance(config, dict):
-        codex_cfg = config.get("codex")
-        if isinstance(codex_cfg, dict):
-            cfg_mode = codex_cfg.get("dispatch_mode")
-            if cfg_mode in ("inline", "sub-agent"):
-                mode = cfg_mode
-    if mode == "sub-agent":
-        meaning = (
-            "sub-agent: implement/check work defaults to Trellis sub-agents; "
-            "the main session still coordinates, clarifies, updates specs, commits, and finishes."
-        )
-    else:
-        meaning = (
-            "inline: the main session implements/checks directly; "
-            "do not dispatch implement/check sub-agents."
-        )
-    return f"<codex-mode>{meaning}</codex-mode>"
+        section = config.get("prompt_injection")
+        if isinstance(section, dict):
+            raw = section.get("skip_keyword", DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD)
+            if isinstance(raw, str):
+                return raw
+    return DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD
 
 
-def resolve_breadcrumb_key(
-    status: str, platform: str | None, config: dict
-) -> str:
-    """Pick the breadcrumb tag key based on Codex dispatch_mode.
+def prompt_has_skip_keyword(prompt: str, keyword: str) -> bool:
+    """Case-insensitive, word-boundary match of `keyword` in `prompt`.
 
-    Codex defaults to ``inline`` because sub-agents run with ``fork_turns="none"``
-    isolation and can't inherit the parent session's task context. Users can
-    opt into ``codex.dispatch_mode: sub-agent`` in ``.trellis/config.yaml``
-    to use the parallel ``<status>-inline`` tag → ``<status>`` flip. Invalid
-    or missing values fall back to inline.
-
-    Non-codex platforms return the plain status unchanged.
+    Hyphen counts as a word char so "no-trellisx" / "xno-trellis" /
+    "foo-no-trellis" don't match, but punctuation/whitespace boundaries do.
+    Empty keyword never matches (disables the escape hatch).
     """
-    if platform == "codex":
-        mode = "inline"
-        if isinstance(config, dict):
-            codex_cfg = config.get("codex")
-            if isinstance(codex_cfg, dict):
-                cfg_mode = codex_cfg.get("dispatch_mode")
-                if cfg_mode in ("inline", "sub-agent"):
-                    mode = cfg_mode
-        return f"{status}-inline" if mode == "inline" else status
-    return status
+    if not keyword or not isinstance(prompt, str):
+        return False
+    pattern = r"(?<![\w-])" + re.escape(keyword) + r"(?![\w-])"
+    return re.search(pattern, prompt, re.IGNORECASE) is not None
 
 
 def build_breadcrumb(
@@ -353,31 +693,34 @@ def main() -> int:
     if root is None:
         return 0  # not a Trellis project
 
+    config = _read_trellis_config(root)
+    if prompt_has_skip_keyword(data.get("prompt", ""), _resolve_skip_keyword(config)):
+        return 0  # user opted out of the per-turn breadcrumb for this turn
+
     templates = load_breadcrumbs(root)
     platform = _detect_platform(data)
-    config = _read_trellis_config(root)
     task = get_active_task(root, data)
     if task is None:
         # No active task — still emit a breadcrumb nudging AI toward
         # trellis-brainstorm + task.py create when user describes real work.
-        no_task_key = resolve_breadcrumb_key("no_task", platform, config)
         breadcrumb = build_breadcrumb(
-            None, "no_task", templates, breadcrumb_key=no_task_key
+            None, "no_task", templates
         )
     else:
         task_id, status, source = task
-        status_key = resolve_breadcrumb_key(status, platform, config)
         source_for_breadcrumb = None if platform == "codex" else source
         breadcrumb = build_breadcrumb(
-            task_id, status, templates, source_for_breadcrumb, breadcrumb_key=status_key
+            task_id, status, templates, source_for_breadcrumb
         )
     if platform == "codex":
         parts: list[str] = []
         if task is None:
             parts.append(CODEX_NO_TASK_BOOTSTRAP_NOTICE)
-        parts.append(_codex_mode_banner(config))
         parts.append(breadcrumb)
         breadcrumb = "\n\n".join(parts)
+
+    if (root / CONF_FILENAME).is_file():
+        breadcrumb = render_workflow_paths(breadcrumb, load_store(root).project_dir)
 
     # Kiro (CLI userPromptSubmit / IDE promptSubmit) adds a hook's stdout
     # directly to the conversation context — no JSON envelope. Emit the bare
