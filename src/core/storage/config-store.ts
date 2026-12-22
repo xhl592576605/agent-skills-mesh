@@ -14,7 +14,8 @@ export function createDefaultConfig(): AppConfig {
       repos: "~/.agent-skills-mesh/repos",
       local: "~/.agent-skills-mesh/local",
       cache: "~/.agent-skills-mesh/cache",
-      skills: "~/.agent-skills-mesh/skills"
+      skills: "~/.agent-skills-mesh/skills",
+      mcp: "~/.agent-skills-mesh/mcp.json"
     },
     sources: [],
     agents: {
@@ -108,6 +109,7 @@ export function serializeConfig(config: AppConfig): string {
     `local = ${quote(config.paths.local)}`,
     `cache = ${quote(config.paths.cache)}`,
     `skills = ${quote(config.paths.skills ?? "~/.agent-skills-mesh/skills")}`,
+    ...(config.paths.mcp ? [`mcp = ${quote(config.paths.mcp)}`] : []),
     ""
   ];
   for (const source of config.sources) {
@@ -118,7 +120,10 @@ export function serializeConfig(config: AppConfig): string {
     lines.push("");
   }
   for (const [agentId, agent] of Object.entries(config.agents)) {
-    lines.push(`[agents.${agentId}]`, `name = ${quote(agent.name)}`, `enabled = ${agent.enabled}`, `skills_dir = ${quote(agent.skills_dir)}`, "");
+    lines.push(`[agents.${agentId}]`, `name = ${quote(agent.name)}`, `enabled = ${agent.enabled}`, `skills_dir = ${quote(agent.skills_dir)}`);
+    if (agent.mcp_strategy) lines.push(`mcp_strategy = ${quote(agent.mcp_strategy)}`);
+    if (agent.mcp_path) lines.push(`mcp_path = ${quote(agent.mcp_path)}`);
+    lines.push("");
   }
   return `${lines.join("\n").trim()}\n`;
 }

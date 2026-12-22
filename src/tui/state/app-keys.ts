@@ -16,7 +16,7 @@ import type { ViewKeyHandler } from "../context/view-key.js"
  * 不依赖 opentui 渲染（native FFI 在 vitest worker 不可用）。
  */
 
-export type AppTab = "skill" | "source" | "doctor"
+export type AppTab = "skill" | "source" | "doctor" | "mcp"
 
 export interface AppShellKeyDeps {
   /** 弹窗是否打开（让出全局键）。 */
@@ -69,6 +69,8 @@ export function createAppShellKeyHandler(deps: AppShellKeyDeps): (key: KeyEvent)
       deps.setTab("source")
     } else if (key.name === "3") {
       deps.setTab("doctor")
+    } else if (key.name === "4") {
+      deps.setTab("mcp")
     } else if (key.name === "tab") {
       deps.cycleTab()
     } else if (key.ctrl && key.name === "r") {

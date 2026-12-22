@@ -6,6 +6,8 @@ import { ConfigStore } from "../storage/config-store.js";
 import { IndexStore } from "../storage/index-store.js";
 import { pathExists } from "../../utils/fs.js";
 import { resolveConfiguredPath } from "../../utils/path.js";
+import { McpStateStore } from "../storage/mcp-state-store.js";
+import { listMcp, mcpSsotPath, syncMcp } from "./mcp-service.js";
 
 /** 一键修复动作（「哪些可修复」的知识留在 service 层，UI 只按 fix.type 调度）。 */
 export interface DoctorFix {
@@ -73,6 +75,21 @@ export async function runDoctor(configStore: ConfigStore, indexStore: IndexStore
     // external（agent 目录真实目录 / 外部 symlink）不进入 issues，单独报告。
     for (const installation of Object.values(index.installations)) {
       if (installation.status === "external") checks.push(warn("external", `external skill: ${installation.targetPath}${installation.reason ? ` (${installation.reason})` : ""}`));
+    }
+  }
+  const mcpStore = new McpStateStore(configStore.home);
+  if (await pathExists(mcpSsotPath(config)) || await pathExists(mcpStore.statePath) || config.sources.some((source) => source.type === "mcp-file")) {
+    try {
+      const catalog = await listMcp(config, mcpStore);
+      for (const issue of catalog.issues) checks.push(warn("mcp-source", issue));
+      for (const row of catalog.rows.filter((item) => item.status === "orphan" || item.status === "update")) checks.push(warn(`mcp-${row.status}`, `${row.name}: ${row.source}`));
+      const results = await syncMcp(config, mcpStore, { dryRun: true });
+      for (const result of results) {
+        if (result.status === "conflict" || result.status === "unsupported") checks.push(warn(`mcp-${result.status}`, `${result.agentId}/${result.name}: ${result.detail ?? ""}`));
+        else if (["add", "update", "remove"].includes(result.status)) checks.push(warn("mcp-pending", `${result.agentId}/${result.name}: ${result.status} (asm mcp sync)`));
+      }
+    } catch (failure) {
+      checks.push(error("mcp-config", (failure as Error).message));
     }
   }
   return checks;

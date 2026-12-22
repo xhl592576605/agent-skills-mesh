@@ -28,6 +28,7 @@ import { SkillMdDialog } from "../dialogs/SkillMdDialog.js"
 import { SkillsShSearchDialog, type SkillsShInstallOutcome } from "../dialogs/SkillsShSearchDialog.js"
 import type { SkillsShSkillRef } from "../../core/services/skills-sh-service.js"
 import { skillAdd, skillUpdate } from "../../core/services/skill-service.js"
+import { scanMcpSources } from "../../core/scanners/mcp-scanner.js"
 import {
   applySkillsShInstallPlan,
   buildSkillsShInstallPlan
@@ -244,9 +245,11 @@ export function SourceView() {
       const result = await removeSource(configStore, stateStore, src.id, { purge })
       await sync()
       setMessage(
-        purge
+        (purge
           ? i18n.t("sourceView.removedPurged", { id: src.id, list: result.purged.join(", ") || i18n.t("common.none") })
-          : i18n.t("sourceView.removedOrphaned", { id: src.id, list: result.orphaned.join(", ") || i18n.t("common.none") })
+          : i18n.t("sourceView.removedOrphaned", { id: src.id, list: result.orphaned.join(", ") || i18n.t("common.none") })) +
+          (result.mcpPurged.length ? ` · MCP: ${result.mcpPurged.join(", ")}` : "") +
+          (result.mcpConflicts.length ? ` · ${i18n.t("mcp.syncDone", { count: result.mcpConflicts.length })}` : "")
       )
     } catch (err) {
       setMessage(i18n.t("sourceView.removeFail", { message: errorMessage(err, i18n.locale()) }))
@@ -305,6 +308,18 @@ export function SourceView() {
       .filter((s) => s.candidates.some((c) => c.sourceId === src.id))
       .sort((a, b) => a.name.localeCompare(b.name))
     if (skillsOfSource.length === 0) {
+      const config = data.snapshot.config
+      if (config) {
+        const { candidates, issues } = await scanMcpSources({ ...config, sources: [src] })
+        if (candidates.length) {
+          setMessage(i18n.t("mcp.sourceDetail", { count: candidates.length }))
+          return
+        }
+        if (issues.length) {
+          setMessage(issues[0])
+          return
+        }
+      }
       setMessage(i18n.t("sourceView.noIndexedSkills", { id: src.id }))
       return
     }

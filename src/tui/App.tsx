@@ -12,6 +12,7 @@ import { TabBar } from "./components/TabBar.js"
 import { SkillAgentView } from "./views/SkillAgentView.js"
 import { SourceView } from "./views/SourceView.js"
 import { DoctorView } from "./views/DoctorView.js"
+import { McpView } from "./views/McpView.js"
 import { createAppShellKeyHandler } from "./state/app-keys.js"
 import { tabHintKeys, type AppTab } from "./state/tab-hints.js"
 import type { Locale } from "../i18n/index.js"
@@ -64,7 +65,8 @@ function AppShell() {
   const tabs = createMemo(() => [
     { key: "skill" as const, label: i18n.t("tab.skill") },
     { key: "source" as const, label: i18n.t("tab.source") },
-    { key: "doctor" as const, label: i18n.t("tab.doctor") }
+    { key: "doctor" as const, label: i18n.t("tab.doctor") },
+    { key: "mcp" as const, label: i18n.t("tab.mcp") }
   ])
 
   /** 当前 tab 的快捷键提示（注入 StatusBar）。依赖 t()，语言切换后响应式。 */
@@ -88,7 +90,7 @@ function AppShell() {
       getViewHandler: () => viewHandler,
       setTab,
       cycleTab: () => {
-        const order: AppTab[] = ["skill", "source", "doctor"]
+        const order: AppTab[] = ["skill", "source", "doctor", "mcp"]
         const i = order.indexOf(tab())
         setTab(order[(i + 1) % order.length])
       },
@@ -117,6 +119,8 @@ function AppShell() {
         <text fg={theme.textMuted}>{i18n.t("help.sourceLine")}</text>
         <text fg={theme.accent}>{i18n.t("help.doctorSection")}</text>
         <text fg={theme.textMuted}>{i18n.t("help.doctorLine")}</text>
+        <text fg={theme.accent}>MCP</text>
+        <text fg={theme.textMuted}>{tabHintKeys("mcp").map((key) => i18n.t(key)).join(" · ")}</text>
         <text fg={theme.textMuted}>{i18n.t("help.close")}</text>
       </box>
     ))
@@ -166,6 +170,9 @@ function AppShell() {
           </Show>
           <Show when={tab() === "doctor"}>
             <DoctorView />
+          </Show>
+          <Show when={tab() === "mcp"}>
+            <McpView />
           </Show>
         </box>
 

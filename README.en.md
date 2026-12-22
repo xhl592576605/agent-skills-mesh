@@ -78,7 +78,7 @@ asm tui                                   # open the interactive TUI
 | | `refresh` | Scan sources, rebuild the index |
 | | `doctor` | Health checks + repair hints |
 | | `tui` | Interactive TUI |
-| **source** | `add <target>` | Add a source (repo/folder/skill auto-inferred; `--branch`/`--type` optional) |
+| **source** | `add <target>` | Add a source (repo/folder/skill/MCP file auto-inferred; `--branch`/`--type` optional) |
 | | `update [id]` | Pull/rescan sources, report updatable skills (does not overwrite SSOT) |
 | | `remove <id>` | Remove a source (keeps orphans by default; `--purge` cascades) |
 | | `list` | List sources |
@@ -91,23 +91,45 @@ asm tui                                   # open the interactive TUI
 | | `rebind <name> --source <id>` | Re-associate an orphan/existing skill with a source |
 | | `enable` / `disable <name> --agent <id>` | Enable / disable: create / remove an agent symlink |
 
+#### MCP management
+
+MCP and Skills share a source list. Git repositories and local directories can provide skills alongside `mcp.json` / `.mcp.json`. You can also register an existing Agent JSON, TOML or YAML configuration file directly.
+
+```bash
+asm source add ~/team-tools/mcp.json --id team
+asm mcp list                               # shared servers, source candidates and updates
+asm mcp add playwright --source team       # add to ~/.agent-skills-mesh/mcp.json
+asm mcp sync --dry-run                     # preview distribution
+asm mcp sync                               # sync to enabled agents
+asm mcp update playwright                  # update from the bound source
+asm mcp remove playwright                  # remove from shared config, then sync to detach
+asm mcp doctor                             # check conflicts and pending sync
+```
+
+The MCP collection defaults to `~/.agent-skills-mesh/mcp.json`. Override `mcp` in the `[paths]` section of `config.toml` to use another file. Sync distributes the selected definitions to the common Agents configuration at `~/.agents/mcp.json`. Basic stdio and HTTP configuration conversion is supported for Claude Code, Codex, Pi, Gemini CLI, OpenCode, OpenClaw, and Hermes. Unsupported fields or transports are reported. OAuth login is handled by each agent.
+
+`asm mcp agent` lists agent paths and distribution strategies. The common Agents target uses `sync` to distribute the MCP collection to `~/.agents/mcp.json`. Other built-in agents use `sync` by default. After confirming an agent reads that common configuration natively, run `asm mcp agent pi --strategy native` and `asm mcp sync`. Sync distributes the common configuration first, then detaches previously managed private entries. Use `--path` to override the private configuration path. Run `sync` after shared configuration changes to apply them to agents using the sync strategy.
+
+External entries and manual changes are preserved. To explicitly take over an entry, run `asm mcp sync --agent pi --takeover playwright`. TOML and JSON5 files may be reformatted when written. Environment variable references are recommended for credentials.
+
 #### TUI
 
 ```bash
 asm tui
 ```
 
-Three tabs (`1`/`2`/`3` to switch):
+Four tabs (`1`/`2`/`3`/`4` to switch):
 
 | Tab | Content | Key actions |
 |---|---|---|
 | **Skill×Agent** | skill×agent matrix, cells `[on]`/`[off]`/`[!]` | `space` toggle · `a`/`d` batch row · `enter` review · `i` details |
 | **Source** | source list | `/` search skills.sh · `a` add · `u` update · `d` remove · `e`/`x` enable/disable |
 | **Doctor** | health issues + adoptable candidates | `f` fix selected · `F` fix all |
+| **MCP** | shared configuration, source candidates, and agent sync status | `a` add · `u` update · `d` remove · `s` select sync target · `enter` status · `t` take over |
 
 | Key | Action |
 |---|---|
-| `1` / `2` / `3` / `Tab` | Switch / cycle tab |
+| `1` / `2` / `3` / `4` / `Tab` | Switch / cycle tab |
 | `↑` `↓` `←` `→` / `h j k l` | Move cursor |
 | `space` | Toggle cell (install / uninstall) |
 | `enter` | Review pending (apply after dialog confirms) |

@@ -18,7 +18,7 @@ const MAX_FALLBACK_DEPTH = 5;
 
 export async function scanSource(source: SourceConfig): Promise<SkillCandidate[]> {
   const root = resolveConfiguredPath(source.path);
-  if (!(await pathExists(root))) return [];
+  if (source.type === "mcp-file" || !(await pathExists(root))) return [];
   const origin = sourceOrigin(source);
 
   // agent-dir / global-dir 是扁平安装目录，保持 depth-1（对齐 skills.sh 对 agent 前缀的处理）。

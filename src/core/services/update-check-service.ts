@@ -4,7 +4,7 @@ import type { InstalledSkillRecord, SourceSnapshot, StateFile } from "../models/
 import { ConfigStore } from "../storage/config-store.js";
 import type { StateStore } from "../storage/state-store.js";
 import { gitFetch, gitRevParse } from "../../utils/git.js";
-import { sha256Directory } from "../../utils/hash.js";
+import { sha256Directory, sha256File } from "../../utils/hash.js";
 import { pathExists } from "../../utils/fs.js";
 import { resolveConfiguredPath } from "../../utils/path.js";
 import { resolveSourceSkillDir } from "./source-service.js";
@@ -161,7 +161,7 @@ async function checkLocalSource(
       snapshot: { fingerprint: "", hasUpdate: false, checkedAt: now, error: "source path missing" }
     };
   }
-  const current = await sha256Directory(dest);
+  const current = source.type === "mcp-file" ? await sha256File(dest) : await sha256Directory(dest);
   const hasUpdate = old ? current !== old.fingerprint : false;
   return {
     sourceId: source.id,

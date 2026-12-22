@@ -6,7 +6,7 @@ import { StateStore } from "../core/storage/state-store.js";
 import { refreshIndex } from "../core/services/refresh-service.js";
 import { applyInstallPlan, applyUninstallPlan, buildInstallPlan, buildUninstallPlan } from "../core/services/install-service.js";
 import { runDoctor } from "../core/services/doctor-service.js";
-import { addSource, listSources, removeSource, setSourceEnabled, sourceUpdate } from "../core/services/source-service.js";
+import { addSource, listSources, removeSource, setSourceEnabled, sourceUpdate, type AddSourceType } from "../core/services/source-service.js";
 import { searchSkills, skillAdd, skillRebind, skillRemove, skillUpdate, listInstalledSkills } from "../core/services/skill-service.js";
 import { addAgent, listAgents, removeAgent, setAgentEnabled } from "../core/services/agent-service.js";
 import { bizError } from "../core/errors.js";
@@ -18,6 +18,10 @@ import type { InstallAction } from "../core/models/install-plan.js";
 import fsSync from "node:fs";
 import path from "node:path";
 import { getAsmHome } from "../utils/path.js";
+import { McpStateStore } from "../core/storage/mcp-state-store.js";
+import { addMcp, listMcp, removeMcp, mcpSsotPath, syncMcp } from "../core/services/mcp-service.js";
+import { mcpTarget } from "../core/services/mcp-adapter.js";
+import type { McpSyncResult } from "../core/models/mcp.js";
 
 /**
  * 同步预解析语言（供 commander description/option 在 parse 前绑定用）。
@@ -160,7 +164,7 @@ source
   .action(async (target: string, options: { type?: string; branch?: string; id?: string }) => {
     const lang = (currentLang = await resolveCliLang());
     const { configStore, stateStore } = await loadStores();
-    const result = await addSource(configStore, stateStore, target, { id: options.id, branch: options.branch, type: options.type as "repo" | "folder" | "skill" | undefined });
+    const result = await addSource(configStore, stateStore, target, { id: options.id, branch: options.branch, type: options.type as AddSourceType | undefined });
     console.log(t("msg.sourceAdded", lang, { id: result.source.id, type: result.source.type, path: result.source.path }));
     if (result.reboundOrphans.length) console.log(t("msg.reboundOrphans", lang, { list: result.reboundOrphans.join(", ") }));
     console.log(t("msg.runRefreshToIndex", lang));
@@ -206,6 +210,8 @@ source
     const result = await removeSource(configStore, stateStore, id, { purge: options.purge });
     if (options.purge) console.log(t("msg.sourceRemovedPurged", lang, { id, list: result.purged.join(", ") || t("common.none", lang) }));
     else console.log(t("msg.sourceRemovedOrphaned", lang, { id, list: result.orphaned.join(", ") || t("common.none", lang) }));
+    if (result.mcpPurged.length) console.log(`MCP: ${result.mcpPurged.join(", ")}`);
+    if (result.mcpConflicts.length) printMcpResults(result.mcpConflicts, lang);
   });
 
 source
@@ -245,6 +251,86 @@ source
     await setSourceEnabled(configStore, id, false);
     console.log(t("msg.sourceDisabled", lang, { id }));
   });
+
+// === MCP — 共享配置与 Agent 同步 ===
+
+const mcp = program.command("mcp").description(t("mcp.command", preLang));
+
+mcp.command("list").description(t("mcp.list", preLang)).action(async () => {
+  const lang = (currentLang = await resolveCliLang());
+  const { configStore, config } = await loadStores();
+  const catalog = await listMcp(config, new McpStateStore(configStore.home));
+  console.log(mcpSsotPath(config));
+  for (const line of renderTable(["MCP", t("table.source", lang), t("table.type", lang), t("table.status", lang)], catalog.rows.map((row) => [row.name, row.source, row.transport, t(`mcp.status.${row.status}`, lang)]), [25, 24, 17, 16])) console.log(line);
+  for (const issue of catalog.issues) console.log(`! ${issue}`);
+});
+
+for (const command of ["add", "update"] as const) {
+  mcp.command(`${command} <name>`).description(t(`mcp.${command}`, preLang))
+    .option("--source <id>", t("mcp.sourceOption", preLang))
+    .option("--file <path>", t("mcp.fileOption", preLang))
+    .option("--takeover", t("mcp.sharedTakeover", preLang))
+    .action(async (name: string, options: { source?: string; file?: string; takeover?: boolean }) => {
+      const lang = (currentLang = await resolveCliLang());
+      const { configStore, config } = await loadStores();
+      await addMcp(config, new McpStateStore(configStore.home), name, { ...options, update: command === "update" });
+      console.log(t("mcp.sharedChanged", lang, { name }));
+    });
+}
+
+mcp.command("remove <name>").description(t("mcp.remove", preLang)).action(async (name: string) => {
+  const lang = (currentLang = await resolveCliLang());
+  const { configStore, config } = await loadStores();
+  await removeMcp(config, new McpStateStore(configStore.home), name);
+  console.log(t("mcp.sharedChanged", lang, { name }));
+});
+
+mcp.command("sync").description(t("mcp.sync", preLang))
+  .option("--agent <id>", t("mcp.agentOption", preLang))
+  .option("--dry-run", t("mcp.dryRun", preLang))
+  .option("--takeover <name>", t("mcp.agentTakeover", preLang))
+  .action(async (options: { agent?: string; dryRun?: boolean; takeover?: string }) => {
+    const lang = (currentLang = await resolveCliLang());
+    const { configStore, config } = await loadStores();
+    printMcpResults(await syncMcp(config, new McpStateStore(configStore.home), options), lang);
+  });
+
+mcp.command("doctor").description(t("mcp.doctor", preLang)).action(async () => {
+  const lang = (currentLang = await resolveCliLang());
+  const { configStore, config } = await loadStores();
+  const store = new McpStateStore(configStore.home);
+  const catalog = await listMcp(config, store);
+  for (const issue of catalog.issues) console.log(`! ${issue}`);
+  for (const row of catalog.rows.filter((entry) => entry.status === "orphan" || entry.status === "update")) console.log(`! ${row.name}: ${t(`mcp.status.${row.status}`, lang)} (${row.source})`);
+  if (catalog.issues.length) process.exitCode = 1;
+  printMcpResults(await syncMcp(config, store, { dryRun: true }), lang);
+});
+
+mcp.command("agent [id]").description(t("mcp.agent", preLang))
+  .option("--strategy <strategy>", t("mcp.strategyOption", preLang))
+  .option("--path <path>", t("mcp.pathOption", preLang))
+  .action(async (id: string | undefined, options: { strategy?: string; path?: string }) => {
+    const lang = (currentLang = await resolveCliLang());
+    const { configStore, config } = await loadStores();
+    if (id && !Object.hasOwn(config.agents, id)) throw new Error(`Unknown agent: ${id}`);
+    if (options.strategy || options.path) {
+      if (!id) throw new Error("Specify an agent id");
+      if (options.strategy === "native" || options.strategy === "sync") config.agents[id].mcp_strategy = options.strategy;
+      else if (options.strategy) throw new Error("MCP strategy must be native or sync");
+      if (options.path) config.agents[id].mcp_path = options.path;
+      await configStore.write(config);
+    }
+    const rows = Object.entries(config.agents).filter(([agentId]) => !id || agentId === id).map(([agentId, agent]) => {
+      const target = mcpTarget(agentId, agent);
+      return [agentId, target?.strategy ?? "—", target?.path ?? "—"];
+    });
+    for (const line of renderTable(["Agent", t("mcp.strategy", lang), t("table.path", lang)], rows, [18, 12, 70])) console.log(line);
+  });
+
+function printMcpResults(results: McpSyncResult[], lang: Locale): void {
+  for (const line of renderTable(["Agent", "MCP", t("table.status", lang), t("table.detail", lang)], results.map((row) => [row.agentId, row.name, t(`mcp.status.${row.status}`, lang), row.detail ?? ""]), [14, 22, 16, 56])) console.log(line);
+  if (results.some((row) => row.status === "conflict" || row.status === "unsupported")) process.exitCode = 1;
+}
 
 // === Layer 2 — Skill 库（SSOT 纳管） ===
 

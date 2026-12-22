@@ -1,4 +1,4 @@
-export type SourceType = "git-repo" | "local-dir" | "single-skill" | "global-dir" | "agent-dir";
+export type SourceType = "git-repo" | "local-dir" | "single-skill" | "global-dir" | "agent-dir" | "mcp-file";
 
 export interface SourceConfig {
   id: string;
@@ -15,6 +15,8 @@ export interface AgentConfig {
   name: string;
   enabled: boolean;
   skills_dir: string;
+  mcp_strategy?: "native" | "sync";
+  mcp_path?: string;
 }
 
 export interface AppConfig {
@@ -31,6 +33,7 @@ export interface AppConfig {
     local: string;
     cache: string;
     skills: string;
+    mcp?: string;
   };
   sources: SourceConfig[];
   agents: Record<string, AgentConfig>;

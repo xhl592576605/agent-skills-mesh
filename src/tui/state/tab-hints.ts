@@ -1,6 +1,6 @@
 import type { TKey } from "../../i18n/index.js"
 
-export type AppTab = "skill" | "source" | "doctor"
+export type AppTab = "skill" | "source" | "doctor" | "mcp"
 
 const TAB_HINT_KEYS: Record<AppTab, readonly TKey[]> = {
   skill: [
@@ -28,6 +28,7 @@ const TAB_HINT_KEYS: Record<AppTab, readonly TKey[]> = {
     "hint.help",
     "hint.tabs"
   ],
+  mcp: ["hint.moveV", "mcp.hintAdd", "mcp.hintUpdate", "mcp.hintRemove", "mcp.hintSync", "mcp.hintDoctor", "mcp.hintTakeover", "mcp.hintRefresh", "hint.tabs"],
   doctor: [
     "hint.moveV",
     "hint.fix",

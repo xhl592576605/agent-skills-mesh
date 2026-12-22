@@ -6,6 +6,8 @@ import type { StateStore } from "../storage/state-store.js";
 import { pathExists } from "../../utils/fs.js";
 import { resolveConfiguredPath } from "../../utils/path.js";
 import { bizError } from "../errors.js";
+import { McpStateStore } from "../storage/mcp-state-store.js";
+import { syncMcp } from "./mcp-service.js";
 
 /**
  * Agent 启停服务（task 07-06-cli-tui-bugfix · R5）。
@@ -83,6 +85,16 @@ export async function removeAgent(configStore: ConfigStore, stateStore: StateSto
   const agent = config.agents[id];
   if (!agent) throw bizError("AGENT_NOT_FOUND", { id }, `Unknown agent: ${id}`);
   if (isBuiltinAgent(id)) throw bizError("AGENT_BUILTIN_NO_REMOVE", { id }, `Cannot remove builtin agent: ${id} (disable it via space instead)`);
+
+  // 先解除该 Agent 的 MCP 分发，保留外部配置和手动修改的条目。
+  const mcpStore = new McpStateStore(configStore.home);
+  const managed = (await mcpStore.read()).agents[id];
+  if (managed && Object.keys(managed.entries).length) {
+    const results = await syncMcp({ ...config, agents: { ...config.agents, [id]: { ...agent, enabled: false } } }, mcpStore, { agent: id, names: new Set(Object.keys(managed.entries)) });
+    if (results.some((result) => result.status === "conflict" || result.status === "unsupported")) {
+      throw new Error(`MCP conflicts prevent detaching agent ${id}; run asm mcp doctor`);
+    }
+  }
 
   // 1) 删 agent skills_dir 下指向 SSOT 的 symlink（ASM 管理的）；real dir / 外部 symlink 保留。
   await removeAsmSymlinks(resolveConfiguredPath(agent.skills_dir), resolveConfiguredPath(config.paths.skills));

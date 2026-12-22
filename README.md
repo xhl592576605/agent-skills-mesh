@@ -78,7 +78,7 @@ asm tui                                   # 打开交互式 TUI
 | | `refresh` | 扫描来源，重建索引 |
 | | `doctor` | 健康检查 + 修复建议 |
 | | `tui` | 交互式 TUI |
-| **source** | `add <target>` | 添加来源（repo/folder/skill 自动推断，`--branch`/`--type` 可选） |
+| **source** | `add <target>` | 添加来源（repo/folder/skill/MCP 配置文件自动推断，`--branch`/`--type` 可选） |
 | | `update [id]` | 拉取/重扫来源，报告可更新技能（不自动覆盖 SSOT） |
 | | `remove <id>` | 移除来源（默认保留孤儿，`--purge` 级联删除） |
 | | `list` | 列出来源 |
@@ -95,23 +95,45 @@ asm tui                                   # 打开交互式 TUI
 | | `remove <id>` | 移除 agent（不删其 skills_dir） |
 | | `enable` / `disable <id>` | 启用/禁用 agent（matrix 列 + symlink） |
 
+#### MCP 管理
+
+MCP 与 Skills 共用来源列表。Git 仓库或本地目录可以同时包含 Skills 和 `mcp.json` / `.mcp.json`，也可以直接注册 Agent 的 JSON、TOML 或 YAML 配置文件作为来源。
+
+```bash
+asm source add ~/team-tools/mcp.json --id team
+asm mcp list                               # 查看共享配置、来源候选和待更新项
+asm mcp add playwright --source team       # 收录到 ~/.agent-skills-mesh/mcp.json
+asm mcp sync --dry-run                     # 预览分发
+asm mcp sync                               # 同步到启用的 Agent
+asm mcp update playwright                  # 从已绑定来源更新
+asm mcp remove playwright                  # 从共享配置移除，随后 sync 清理分发
+asm mcp doctor                             # 检查配置冲突与待同步项
+```
+
+MCP 收录库默认位于 `~/.agent-skills-mesh/mcp.json`，可在 `config.toml` 的 `[paths]` 中通过 `mcp` 指定其它文件。`~/.agents/mcp.json` 是通用 Agents 的分发目标，执行同步时才写入。支持 Claude Code、Codex、Pi、Gemini CLI、OpenCode、OpenClaw、Hermes 的基础 stdio/HTTP 配置转换。无法转换的字段或传输方式会显示为不支持。OAuth 登录仍由各 Agent 处理。
+
+`asm mcp agent` 查看各 Agent 的路径和分发策略。通用 Agents 通过 `sync` 将收录库分发到 `~/.agents/mcp.json`。其它内置 Agent 默认使用 `sync`；确认某 Agent 支持原生读取通用配置后，可使用 `asm mcp agent pi --strategy native`，再执行 `asm mcp sync`。同步先分发通用配置，再清理之前由 ASM 维护的私有条目。也可使用 `--path` 指定私有配置路径。共享配置的增删改需要执行 `sync` 才会同步到使用 `sync` 策略的 Agent。
+
+外部同名和手动修改的配置会被保留。确认接管后使用 `asm mcp sync --agent pi --takeover playwright`。TOML 和 JSON5 配置在写入时可能重新格式化。MCP 配置中建议使用环境变量引用保存凭据。
+
 #### TUI
 
 ```bash
 asm tui
 ```
 
-三个 tab（`1`/`2`/`3` 切换）：
+四个 tab（`1`/`2`/`3`/`4` 切换）：
 
 | Tab | 内容 | 主要操作 |
 |---|---|---|
 | **Skill×Agent** | skill×agent 矩阵，单元格 `[on]`/`[off]`/`[!]` | `space` 切换 · `a`/`d` 批量行 · `enter` 审查 · `i` 详情 |
 | **Source** | 来源列表 | `/` 搜索 skills.sh · `a` 添加 · `u` 更新 · `d` 删除 · `e`/`x` 启停 |
 | **Doctor** | 健康问题 + 可 adopt 候选 | `f` 修复选中 · `F` 修复全部 |
+| **MCP** | 共享配置、来源候选和 Agent 同步状态 | `a` 收录 · `u` 更新 · `d` 移除 · `s` 选择同步目标 · `enter` 状态 · `t` 接管 |
 
 | 键 | 作用 |
 |---|---|
-| `1` / `2` / `3` / `Tab` | 切换 / 循环切换 tab |
+| `1` / `2` / `3` / `4` / `Tab` | 切换 / 循环切换 tab |
 | `↑` `↓` `←` `→` / `h j k l` | 移动光标 |
 | `space` | 切换单元格（install / uninstall） |
 | `enter` | 审查 pending（弹窗确认后 apply） |

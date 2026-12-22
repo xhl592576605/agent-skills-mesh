@@ -7,12 +7,12 @@
 - `bin/asm.js` — npm 全局安装后的 launcher：解析平台子包并 spawn standalone 可执行（cwd = `os.tmpdir()`）
 - `src/cli/index.ts` — CLI 命令装配（commander），`asm` 所有子命令入口；`bun run dev` 直跑此文件
 - `src/tui/index.tsx` — TUI 启动（由 CLI `tui` 子命令懒加载 + TTY 检测）
-- `src/tui/App.tsx` — TUI 根组件（三 tab：Skill×Agent / Source / Doctor）
+- `src/tui/App.tsx` — TUI 根组件（Skill×Agent / Source / Doctor / MCP）
 
 ## src/
 
 ### cli/ — 文本命令行
-- `index.ts` — 三层命令装配（source / skill / agent + 顶层 init / refresh / doctor / tui）
+- `index.ts` — 命令装配（source / skill / mcp / agent + 顶层 init / refresh / doctor / tui）
 - `columns.ts` — 固定列宽 + CJK 双宽对齐的表格渲染
 - `skill-format.ts` — 技能行格式化
 
@@ -20,11 +20,12 @@
 - `errors.ts` — 领域错误类型（`bizError`）
 
 #### models/ — 类型模型
-`skill.ts` · `config.ts` · `state.ts` · `install-plan.ts` · `installation.ts` · `index.ts`
+`skill.ts` · `mcp.ts` · `config.ts` · `state.ts` · `install-plan.ts` · `installation.ts` · `index.ts`
 
 #### scanners/ — 技能发现
 - `skill-scanner.ts` — 扫描来源目录（优先级目录、depth-2 嵌套、SKIP_DIRS、不向下递归）
 - `plugin-manifest.ts` — plugin 清单解析
+- `mcp-scanner.ts` — 扫描来源配置文件，发现 MCP 候选
 
 #### services/ — 业务服务
 - `source-service.ts` — 添加 / 更新 / 移除 / 启停来源
@@ -36,19 +37,24 @@
 - `doctor-service.ts` — 健康检查（external / broken-link / orphan / source-missing / conflict）
 - `discover-service.ts` — 来源可 adopt 候选发现
 - `update-check-service.ts` — 来源 vs SSOT 更新检测
+- `mcp-service.ts` — MCP 来源绑定、共享配置收录、同步、冲突检查、接管
+- `mcp-adapter.ts` — Agent 原生 MCP 配置字段转换与路径选择
 
 #### storage/ — 持久化（TOML/JSON）
 - `config-store.ts` — `~/.agent-skills-mesh/config.toml`
 - `index-store.ts` — `~/.agent-skills-mesh/index.json`（技能索引）
 - `state-store.ts` — `~/.agent-skills-mesh/state.json`（运行状态）
+- `mcp-config-store.ts` — MCP SSOT（`~/.agent-skills-mesh/mcp.json`）及 Agent 分发配置文件的解析和原子合并
+- `mcp-state-store.ts` — MCP 来源绑定和 Agent 条目所有权摘要（`mcp-state.json`）
 
 ### tui/ — OpenTUI/solid 终端 UI
 - `index.tsx` · `App.tsx` — 启动与根组件
 
-#### views/ — 三大视图
+#### views/ — 四个视图
 - `SkillAgentView.tsx` — skill×agent 矩阵
 - `SourceView.tsx` — 来源管理
 - `DoctorView.tsx` — 健康检查
+- `McpView.tsx` — 共享 MCP、来源候选和 Agent 同步状态
 
 #### components/ — 复用组件
 `Matrix.tsx` · `DataTable.tsx` · `Panel.tsx` · `Inspector.tsx` · `SearchBar.tsx` · `TabBar.tsx` · `StatusBar.tsx` · `AppHeader.tsx`

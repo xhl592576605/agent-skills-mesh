@@ -12,6 +12,8 @@ Agent Skills Mesh（命令名 `asm`）是一个**三层技能管理器**：用�
 - **skill（SSOT）**：技能存在哪 —— `~/.agent-skills-mesh/skills/<name>`，只存一份
 - **agent（分发）**：分发给谁 —— symlink 到各 agent 的 skills 目录
 
+MCP 复用 source 来源管理（Git、本地目录、独立 MCP 配置文件）。MCP SSOT 存放于 `~/.agent-skills-mesh/mcp.json`（可配置 `paths.mcp`）。通用 Agents 通过 `sync` 分发到 `~/.agents/mcp.json`；其它 Agent 按各自配置格式分发，支持通用配置的 Agent 可选 `native` 策略。`~/.agent-skills-mesh/mcp-state.json` 仅记录来源绑定和分发条目摘要，用于安全更新、移除及冲突检测。
+
 ## 技术栈
 
 - **语言**：TypeScript 5.8（strict），ESM（`type: module`），target ES2022
@@ -76,7 +78,7 @@ ASM_HOME 与用户配置：`~/.agent-skills-mesh/`（`config.toml` / `index.json
 
 ## 约束（Constraints）
 
-- **SSOT 原则**：技能在 SSOT 只存一份；agent 通过 symlink 引用，永不复制
+- **SSOT 原则**：技能在 SSOT 只存一份；agent 通过 symlink 引用，永不复制。MCP 使用共享配置定义，私有配置是按 Agent 格式生成的分发结果，避免覆盖非 ASM 管理的条目。
 - **Core 与运行时解耦**：`src/core/**` 不依赖 TUI；TUI 是 typed service 输出之上的薄交互层
 - **无 HTTP/DB 抽象**：所有数据来自本地 ConfigStore / IndexStore / StateStore，不得虚构 HTTP/cache 层
 - **跨平台 symlink**：macOS/Linux symlink，Windows directory junction

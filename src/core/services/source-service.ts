@@ -13,6 +13,10 @@ import { sha256Directory } from "../../utils/hash.js";
 import { assertPathInside } from "../../utils/safe-path.js";
 import { detachAgentSymlinks, getSsotRoot } from "./ssot-service.js";
 import { bizError } from "../errors.js";
+import { readMcpFile } from "../storage/mcp-config-store.js";
+import { McpStateStore } from "../storage/mcp-state-store.js";
+import { purgeMcpSource } from "./mcp-service.js";
+import type { McpSyncResult } from "../models/mcp.js";
 
 
 export interface SyncResult {
@@ -51,7 +55,7 @@ export function listSources(config: AppConfig): SourceConfig[] {
   return config.sources;
 }
 
-export type AddSourceType = "repo" | "folder" | "skill";
+export type AddSourceType = "repo" | "folder" | "skill" | "mcp";
 
 export interface AddSourceOptions {
   type?: AddSourceType;
@@ -74,7 +78,9 @@ export async function addSource(configStore: ConfigStore, stateStore: StateStore
   let source: SourceConfig;
   if (type === "repo") source = await addRepoSource(configStore, target, { id: options.id, branch: options.branch });
   else if (type === "skill") source = await addSingleSkillSource(configStore, target, { id: options.id });
-  else source = await addLocalDirSource(configStore, target, { id: options.id });
+  else if (type === "mcp") source = await addMcpFileSource(configStore, target, { id: options.id });
+  else if (type === "folder") source = await addLocalDirSource(configStore, target, { id: options.id });
+  else throw new Error(`Unknown source type: ${type}`);
   const reboundOrphans = await rebindOrphansForNewSource(configStore, stateStore, source);
   return { source, reboundOrphans };
 }
@@ -92,6 +98,20 @@ async function addLocalDirSource(configStore: ConfigStore, dirPath: string, opti
 
   const id = resolveId(config, options.id, slugify(dirPath));
   const source: SourceConfig = { id, name: path.basename(resolved), type: "local-dir", path: resolved, enabled: true, readonly: false };
+  config.sources.push(source);
+  await configStore.write(config);
+  return source;
+}
+
+/** 注册独立 MCP 配置文件，复用来源启停、更新和移除流程。 */
+async function addMcpFileSource(configStore: ConfigStore, filePath: string, options: { id?: string }): Promise<SourceConfig> {
+  const resolved = resolveConfiguredPath(filePath);
+  if (!(await pathExists(resolved)) || !(await fs.stat(resolved)).isFile()) throw new Error(`MCP source is not a file: ${resolved}`);
+  if (!(await readMcpFile(resolved)).hasSection) throw new Error(`No MCP configuration section found: ${resolved}`);
+  const config = await configStore.read();
+  const duplicate = config.sources.find((source) => resolveConfiguredPath(source.path) === resolved);
+  if (duplicate) throw bizError("SOURCE_ALREADY_REGISTERED", { id: duplicate.id, path: duplicate.path }, `Source already registered: id=${duplicate.id} path=${duplicate.path}`);
+  const source: SourceConfig = { id: resolveId(config, options.id, slugify(filePath)), name: path.basename(resolved), type: "mcp-file", path: resolved, enabled: true };
   config.sources.push(source);
   await configStore.write(config);
   return source;
@@ -119,6 +139,7 @@ async function inferSourceType(target: string): Promise<AddSourceType> {
   if (isUrl(target)) return "repo";
   const resolved = resolveConfiguredPath(target);
   if (!(await pathExists(resolved))) throw bizError("SOURCE_PATH_NOT_EXIST", { path: resolved }, `Source path does not exist: ${resolved}`);
+  if ((await fs.stat(resolved)).isFile()) return "mcp";
   if (await pathExists(path.join(resolved, "SKILL.md"))) return "skill";
   try {
     const entries = await fs.readdir(resolved, { withFileTypes: true });
@@ -243,17 +264,22 @@ export function resolveSourceSkillDir(source: SourceConfig, relativePath: string
  * - `--purge`：级联删除该 source 贡献的 SSOT 目录 + 断开所有 agent symlink + 删 state record；
  *   git-repo 的 clone 目录（位于 repos/ 下）一并删除。
  */
-export async function removeSource(configStore: ConfigStore, stateStore: StateStore, id: string, options: { purge?: boolean } = {}): Promise<{ orphaned: string[]; purged: string[] }> {
+export async function removeSource(configStore: ConfigStore, stateStore: StateStore, id: string, options: { purge?: boolean } = {}): Promise<{ orphaned: string[]; purged: string[]; mcpPurged: string[]; mcpConflicts: McpSyncResult[] }> {
   const config = await configStore.read();
   const source = requireSource(config, id);
   const state = await stateStore.read();
   const contributed = Object.values(state.installedSkills).filter((record) => record.source.kind === "configured-source" && record.source.sourceId === id);
 
+  let mcpPurged: string[] = [];
+  let mcpConflicts: McpSyncResult[] = [];
   if (options.purge) {
     // 先校验所有 SSOT 路径在 SSOT root 内（防 state 污染导致误删任意目录）。
     for (const record of contributed) {
       assertPathInside(getSsotRoot(config), record.ssotPath, "installed SSOT path");
     }
+    const mcp = await purgeMcpSource(config, new McpStateStore(configStore.home), id);
+    mcpPurged = mcp.names;
+    mcpConflicts = mcp.conflicts;
     // 删 symlink（仅删经校验的、指向 agent.skills_dir/<skillName> 的 symlink）+ 删 SSOT。
     // SSOT 删除失败抛错（关键操作），此时 state/config 尚未写回，保持一致。
     for (const record of contributed) {
@@ -278,7 +304,9 @@ export async function removeSource(configStore: ConfigStore, stateStore: StateSt
   await configStore.write(config);
   return {
     orphaned: options.purge ? [] : contributed.map((record) => record.skillName),
-    purged: options.purge ? contributed.map((record) => record.skillName) : []
+    purged: options.purge ? contributed.map((record) => record.skillName) : [],
+    mcpPurged,
+    mcpConflicts
   };
 }
 
